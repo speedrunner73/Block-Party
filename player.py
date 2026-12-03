@@ -1,4 +1,5 @@
 import pygame
+from constants import BOARD_SIZE, PADDING_X, PADDING_Y
 
 class Player:
     def __init__(self, row: int, col: int, grid_size: int):
@@ -11,10 +12,10 @@ class Player:
         self.col = col
 
     def draw(self, screen: pygame.Surface, grid_size: int) -> None:
-        width, height = screen.get_size()
-        center_x = width * (2 * self.col - 1) / (2 * grid_size)
-        center_y = height * (2 * self.row - 1) / (2 * grid_size)
-        radius = (width // grid_size) // 4
+        tile_size = BOARD_SIZE // grid_size
+        center_x = PADDING_X + (self.col - 1) * tile_size + tile_size // 2
+        center_y = PADDING_Y + (self.row - 1) * tile_size + tile_size // 2
+        radius = tile_size // 4
 
         pygame.draw.circle(
             screen,
@@ -24,9 +25,5 @@ class Player:
         )
 
     def move(self, dy: int, dx: int, grid_size: int) -> None:
-        new_row = self.row + dy
-        new_col = self.col + dx
-
-        if 1 <= new_row <= grid_size and 1 <= new_col <= grid_size:
-            self.row = new_row
-            self.col = new_col
+        self.row = max(1, min(self.row + dy, grid_size))
+        self.col = max(1, min(self.col + dx, grid_size))

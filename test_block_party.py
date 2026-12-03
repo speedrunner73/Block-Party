@@ -159,6 +159,19 @@ class GameLoopTests(unittest.TestCase):
     def test_quit_before_moving_ends_the_loop(self):
         self.assertEqual(self.run_keys(), (3, 3))
 
+    def test_safe_player(self):
+        board = Board(4)
+        player = Player(row=2, col=4, grid_size=4)
+        target_color = board.tiles[1][3]
+
+        self.assertTrue(board.is_safe(player.row, player.col, target_color))
+
+    def test_unsafe_player(self):
+        board = Board(4)
+        player = Player(row=2, col=4, grid_size=4)
+        target_color = board.tiles[1][2]
+
+        self.assertFalse(board.is_safe(player.row, player.col, target_color))
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
