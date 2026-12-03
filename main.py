@@ -1,5 +1,5 @@
 import pygame
-ROUND_DURATION_MS = 10_000g
+ROUND_DURATION_MS = 10_000
 from board import Board
 from constants import WINDOW_WIDTH, WINDOW_HEIGHT
 from player import Player
