@@ -24,3 +24,5 @@ TILE_COLORS = {
     "Red":        (210, 55, 55),
     "Black":      (35, 35, 40),
 }
+
+ROUND_DURATION_MS = 1000
