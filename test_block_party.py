@@ -1,10 +1,10 @@
-"""Block Party regression tests for Steps 1–4.
+"""Block Party regression tests through Step 7.
 
 Place beside main.py, board.py, and player.py. Run:
     python -m unittest -v test_block_party
 
-Uses the game's installed Pygame dependency. The dummy SDL drivers let the
-game loop and drawing code run without opening a window or playing audio.
+The dummy SDL drivers let the game loop and drawing tests run
+without opening a window or playing audio.
 """
 
 import os
@@ -21,6 +21,7 @@ import pygame
 
 import main as game
 from board import Board
+from constants import PADDING_X, PADDING_Y, TILE_COLORS, WINDOW_HEIGHT, WINDOW_WIDTH
 from player import Player
 
 
@@ -37,26 +38,33 @@ class BoardTests(unittest.TestCase):
             with self.subTest(size=size), self.assertRaises(ValueError):
                 Board(size)
 
-    def test_checkerboard_alternates_in_both_directions(self):
-        tiles = Board(5).tiles
-        first, second = tiles[0][:2]
-        self.assertNotEqual(first, second)
+    def test_floor_uses_two_by_two_blocks_and_clips_edges(self):
+        # A 5x5 board has three blocks across and three down.
+        # Give each block a known color so we can check its boundaries.
+        colors = list(TILE_COLORS.values())[:9]
+        with patch("board.random.choice", side_effect=colors):
+            tiles = Board(5).tiles
+
         for row in range(5):
             for col in range(5):
                 with self.subTest(row=row, col=col):
-                    self.assertEqual(tiles[row][col], (first, second)[(row + col) % 2])
+                    block_index = (row // 2) * 3 + col // 2
+                    self.assertEqual(tiles[row][col], colors[block_index])
 
     def test_draw_uses_the_board_stored_colors(self):
         board = Board(4)
-        # A non-checkerboard corner catches drawing that ignores board.tiles.
         board.tiles[0][3] = (231, 80, 119)
         surface = pygame.Surface((640, 640))
         board.draw(surface)
+
         for row in range(4):
             for col in range(4):
                 center = (80 + 160 * col, 80 + 160 * row)
                 with self.subTest(row=row, col=col):
-                    self.assertEqual(tuple(surface.get_at(center))[:3], tuple(board.tiles[row][col])[:3])
+                    self.assertEqual(
+                        tuple(surface.get_at(center))[:3],
+                        tuple(board.tiles[row][col]),
+                    )
 
 
 class PlayerTests(unittest.TestCase):
@@ -79,7 +87,13 @@ class PlayerTests(unittest.TestCase):
                 self.assertEqual((player.row, player.col), (3 + dy, 3 + dx))
 
     def test_pushing_against_each_edge_preserves_position(self):
-        cases = ((1, 2, -1, 0), (5, 2, 1, 0), (2, 1, 0, -1), (2, 5, 0, 1))
+        cases = (
+            (1, 2, -1, 0),
+            (5, 2, 1, 0),
+            (2, 1, 0, -1),
+            (2, 5, 0, 1),
+        )
+
         for row, col, dy, dx in cases:
             with self.subTest(row=row, col=col):
                 player = Player(row=row, col=col, grid_size=5)
@@ -94,15 +108,21 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual((player.row, player.col), (2, 2))
 
     def test_draw_places_marker_in_the_correct_cell_after_moving(self):
-        surface = pygame.Surface((640, 640))
+        surface = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
         background = (2, 3, 5)
         surface.fill(background)
+
         player = Player(row=2, col=3, grid_size=4)
         player.move(0, 1, 4)
         player.draw(surface, 4)
-        self.assertNotEqual(tuple(surface.get_at((560, 240)))[:3], background)
-        self.assertEqual(tuple(surface.get_at((400, 240)))[:3], background)
-        self.assertEqual(tuple(surface.get_at((240, 560)))[:3], background)
+
+        new_center = (PADDING_X + 560, PADDING_Y + 240)
+        old_center = (PADDING_X + 400, PADDING_Y + 240)
+        swapped_center = (PADDING_X + 240, PADDING_Y + 560)
+
+        self.assertNotEqual(tuple(surface.get_at(new_center))[:3], background)
+        self.assertEqual(tuple(surface.get_at(old_center))[:3], background)
+        self.assertEqual(tuple(surface.get_at(swapped_center))[:3], background)
 
 
 class SetupTests(unittest.TestCase):
@@ -132,23 +152,32 @@ class GameLoopTests(unittest.TestCase):
     def run_keys(self, *keys):
         board = Board(5)
         player = Player(row=3, col=3, grid_size=5)
-        # One poll per frame, then a window-close event. An extra poll fails
-        # the test immediately if main() ignores QUIT.
+
+        # Send one key per frame, then close the window.
         frames = [[pygame.event.Event(pygame.KEYDOWN, key=key)] for key in keys]
         frames.append([pygame.event.Event(pygame.QUIT)])
-        with patch.object(game, "read_setup", return_value=(board, player)), \
-             patch.object(pygame.event, "get", side_effect=frames):
+
+        with (
+            patch.object(game, "read_setup", return_value=(board, player)),
+            patch.object(pygame.event, "get", side_effect=frames),
+        ):
             try:
                 game.main()
             except SystemExit as exc:
                 self.assertIn(exc.code, (None, 0))
             finally:
                 pygame.quit()
+
         return player.row, player.col
 
     def test_arrow_key_events_reach_the_player(self):
-        cases = ((pygame.K_UP, (2, 3)), (pygame.K_DOWN, (4, 3)),
-                 (pygame.K_LEFT, (3, 2)), (pygame.K_RIGHT, (3, 4)))
+        cases = (
+            (pygame.K_UP, (2, 3)),
+            (pygame.K_DOWN, (4, 3)),
+            (pygame.K_LEFT, (3, 2)),
+            (pygame.K_RIGHT, (3, 4)),
+        )
+
         for key, expected in cases:
             with self.subTest(key=key):
                 self.assertEqual(self.run_keys(key), expected)
@@ -169,9 +198,13 @@ class GameLoopTests(unittest.TestCase):
     def test_unsafe_player(self):
         board = Board(4)
         player = Player(row=2, col=4, grid_size=4)
-        target_color = board.tiles[1][2]
+        cyan = TILE_COLORS["Cyan"]
+        pink = TILE_COLORS["Pink"]
+        board.tiles = [[cyan, cyan, pink, pink] for _ in range(4)]
 
-        self.assertFalse(board.is_safe(player.row, player.col, target_color))
+        # The player stands on Pink in column 4 when Cyan is called.
+        self.assertFalse(board.is_safe(player.row, player.col, cyan))
+
 
 class RoundResultTests(unittest.TestCase):
     def check_round(self, starting_col, expected_result):
@@ -185,7 +218,7 @@ class RoundResultTests(unittest.TestCase):
         ]
         player = Player(row=1, col=starting_col, grid_size=2)
 
-        # The round starts at 0. Each tick advances to the next test frame.
+        # Check before, exactly at, and after the 10-second deadline.
         frame_times = [0, 9_999, 10_000, 10_001]
         frame = 0
         output = StringIO()
@@ -225,6 +258,7 @@ class RoundResultTests(unittest.TestCase):
 
     def test_player_on_pink_is_eliminated_when_cyan_is_called(self):
         self.check_round(starting_col=2, expected_result="Eliminated!")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
