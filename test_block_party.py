@@ -173,5 +173,58 @@ class GameLoopTests(unittest.TestCase):
 
         self.assertFalse(board.is_safe(player.row, player.col, target_color))
 
+class RoundResultTests(unittest.TestCase):
+    def check_round(self, starting_col, expected_result):
+        cyan = (35, 170, 175)
+        pink = (245, 155, 185)
+
+        board = Board(2)
+        board.tiles = [
+            [cyan, pink],
+            [cyan, pink],
+        ]
+        player = Player(row=1, col=starting_col, grid_size=2)
+
+        # The round starts at 0. Each tick advances to the next test frame.
+        frame_times = [0, 9_999, 10_000, 10_001]
+        frame = 0
+        output = StringIO()
+        results_by_frame = []
+
+        def finish_frame(fps):
+            nonlocal frame
+            results = [
+                line for line in output.getvalue().splitlines()
+                if line.startswith(("Survived!", "Eliminated!"))
+            ]
+            results_by_frame.append(results)
+            frame += 1
+            return 0
+
+        events = [[], [], [], [pygame.event.Event(pygame.QUIT)]]
+
+        with (
+            patch.object(game, "read_setup", return_value=(board, player)),
+            patch.object(board, "choose_target_color", return_value=("Cyan", cyan)),
+            patch.object(pygame.time, "get_ticks", side_effect=lambda: frame_times[frame]),
+            patch.object(pygame.time, "Clock") as clock,
+            patch.object(pygame.event, "get", side_effect=events),
+            redirect_stdout(output),
+        ):
+            clock.return_value.tick.side_effect = finish_frame
+            game.main()
+
+        self.assertEqual(results_by_frame[0], [])
+        self.assertEqual(results_by_frame[1], [])
+        self.assertEqual(len(results_by_frame[2]), 1)
+        self.assertTrue(results_by_frame[2][0].startswith(expected_result))
+        self.assertEqual(results_by_frame[3], results_by_frame[2])
+
+    def test_player_on_cyan_survives_at_deadline(self):
+        self.check_round(starting_col=1, expected_result="Survived!")
+
+    def test_player_on_pink_is_eliminated_when_cyan_is_called(self):
+        self.check_round(starting_col=2, expected_result="Eliminated!")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

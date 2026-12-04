@@ -38,13 +38,23 @@ def main():
     target_name, target_color = board.choose_target_color()
     round_active = True
     round_ends_at = pygame.time.get_ticks() + ROUND_DURATION_MS
-
     print(f"Round 1: Get to {target_name}! You have 10 seconds.")
     pygame.display.set_caption(f"Block Party | Round 1 | Get to {target_name}")
 
     running = True
 
     while running:
+        if round_active and pygame.time.get_ticks() >= round_ends_at:
+            round_active = False
+
+            if board.is_safe(player.row, player.col, target_color):
+                result = "Survived"
+            else:
+                result = "Eliminated"
+
+            print(f"{result}! Target: {target_name}")
+            pygame.display.set_caption(f"Block Party | Round 1 | {result}")
+
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
@@ -59,7 +69,8 @@ def main():
                             )
                         else:
                             window = pygame.display.set_mode(windowed_size)
-
+                    case _ if not round_active or pygame.time.get_ticks() >= round_ends_at:
+                        continue
                     case pygame.K_UP | pygame.K_w:
                         player.move(-1, 0, board.grid_size)
                     case pygame.K_DOWN | pygame.K_s:
@@ -68,6 +79,7 @@ def main():
                         player.move(0, -1, board.grid_size)
                     case pygame.K_RIGHT | pygame.K_d:
                         player.move(0, 1, board.grid_size)
+
 
         screen.fill((25, 30, 45))
         board.draw(screen)
