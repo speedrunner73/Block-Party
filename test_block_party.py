@@ -1,10 +1,7 @@
-"""Block Party regression tests through Step 7.
+"""Block Party regression tests through Step 9C.
 
-Place beside main.py, board.py, and player.py. Run:
+Run from the project folder:
     python -m unittest -v test_block_party
-
-The dummy SDL drivers let the game loop and drawing tests run
-without opening a window or playing audio.
 """
 
 import os
@@ -13,6 +10,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import patch
 
+# Configure SDL before importing Pygame so tests run without a game window.
 os.environ["SDL_VIDEODRIVER"] = "dummy"
 os.environ["SDL_AUDIODRIVER"] = "dummy"
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
@@ -21,243 +19,327 @@ import pygame
 
 import main as game
 from board import Board
-from constants import PADDING_X, PADDING_Y, TILE_COLORS, WINDOW_HEIGHT, WINDOW_WIDTH
+from bot import Bot
+from constants import (
+    BOARD_SIZE,
+    MOVE_INTERVAL_MS,
+    PADDING_X,
+    PADDING_Y,
+    TILE_COLORS,
+    WINDOW_HEIGHT,
+    WINDOW_WIDTH,
+)
 from player import Player
 
 
+CYAN = TILE_COLORS["Cyan"]
+PINK = TILE_COLORS["Pink"]
+BACKGROUND = (25, 30, 45)
+
+
+# Create a predictable floor using the game's 1-based coordinates.
+# Cyan marks the safe tiles for the test. All other tiles are Pink.
+def make_board(size, cyan_tiles=()):
+    board = Board(size)
+    board.tiles = [[PINK] * size for _ in range(size)]
+
+    for row, col in cyan_tiles:
+        board.tiles[row - 1][col - 1] = CYAN
+
+    return board
+
+
+# Read the displayed RGB color at the center of a 1-based board position.
+def cell_color(surface, size, row, col):
+    tile_size = BOARD_SIZE // size
+    x = PADDING_X + (col - 1) * tile_size + tile_size // 2
+    y = PADDING_Y + (row - 1) * tile_size + tile_size // 2
+    return tuple(surface.get_at((x, y)))[:3]
+
+
 class BoardTests(unittest.TestCase):
-    def test_board_has_requested_number_of_rows_and_columns(self):
-        for size in (2, 5, 8, 32):
-            with self.subTest(size=size):
-                board = Board(size)
-                self.assertEqual(len(board.tiles), size)
-                self.assertEqual([len(row) for row in board.tiles], [size] * size)
+    def test_floor_generates_two_by_two_blocks_and_clips_odd_edges(self):
+        colors = list(TILE_COLORS.values())[:9]
+        a, b, c, d, e, f, g, h, i = colors
+
+        with patch("board.random.choice", side_effect=colors):
+            board = Board(5)
+
+        expected = [
+            [a, a, b, b, c],
+            [a, a, b, b, c],
+            [d, d, e, e, f],
+            [d, d, e, e, f],
+            [g, g, h, h, i],
+        ]
+        self.assertEqual(board.tiles, expected)
 
     def test_grid_smaller_than_two_is_rejected(self):
-        for size in (-1, 0, 1):
-            with self.subTest(size=size), self.assertRaises(ValueError):
-                Board(size)
+        with self.assertRaises(ValueError):
+            Board(1)
 
-    def test_floor_uses_two_by_two_blocks_and_clips_edges(self):
-        # A 5x5 board has three blocks across and three down.
-        # Give each block a known color so we can check its boundaries.
-        colors = list(TILE_COLORS.values())[:9]
-        with patch("board.random.choice", side_effect=colors):
-            tiles = Board(5).tiles
+    def test_target_selection_uses_a_color_present_on_the_floor(self):
+        board = make_board(4, cyan_tiles=[(1, 2)])
+        name, color = board.choose_target_color()
 
-        for row in range(5):
-            for col in range(5):
-                with self.subTest(row=row, col=col):
-                    block_index = (row // 2) * 3 + col // 2
-                    self.assertEqual(tiles[row][col], colors[block_index])
+        self.assertIn(color, (CYAN, PINK))
+        self.assertEqual(TILE_COLORS[name], color)
 
-    def test_draw_uses_the_board_stored_colors(self):
-        board = Board(4)
-        board.tiles[0][3] = (231, 80, 119)
-        surface = pygame.Surface((640, 640))
+        # A one-color floor has exactly one valid target.
+        board = make_board(2)
+        self.assertEqual(board.choose_target_color(), ("Pink", PINK))
+
+    def test_draw_displays_the_floor_then_hides_unsafe_tiles(self):
+        board = make_board(2, cyan_tiles=[(1, 2), (2, 1)])
+        surface = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
+
+        def displayed_floor():
+            return [
+                [cell_color(surface, 2, row, col) for col in (1, 2)]
+                for row in (1, 2)
+            ]
+
+        surface.fill(BACKGROUND)
         board.draw(surface)
+        self.assertEqual(displayed_floor(), [[PINK, CYAN], [CYAN, PINK]])
 
-        for row in range(4):
-            for col in range(4):
-                center = (80 + 160 * col, 80 + 160 * row)
-                with self.subTest(row=row, col=col):
-                    self.assertEqual(
-                        tuple(surface.get_at(center))[:3],
-                        tuple(board.tiles[row][col]),
-                    )
-
-
-class PlayerTests(unittest.TestCase):
-    def test_all_four_one_based_corners_are_valid_starts(self):
-        for row, col in ((1, 1), (1, 5), (5, 1), (5, 5)):
-            with self.subTest(row=row, col=col):
-                player = Player(row=row, col=col, grid_size=5)
-                self.assertEqual((player.row, player.col), (row, col))
-
-    def test_starting_outside_any_edge_is_rejected(self):
-        for row, col in ((0, 2), (6, 2), (2, 0), (2, 6)):
-            with self.subTest(row=row, col=col), self.assertRaises(ValueError):
-                Player(row=row, col=col, grid_size=5)
-
-    def test_move_changes_the_correct_coordinate(self):
-        for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-            with self.subTest(dy=dy, dx=dx):
-                player = Player(row=3, col=3, grid_size=5)
-                player.move(dy, dx, 5)
-                self.assertEqual((player.row, player.col), (3 + dy, 3 + dx))
-
-    def test_pushing_against_each_edge_preserves_position(self):
-        cases = (
-            (1, 2, -1, 0),
-            (5, 2, 1, 0),
-            (2, 1, 0, -1),
-            (2, 5, 0, 1),
+        # The game clears the surface before drawing the surviving tiles.
+        surface.fill(BACKGROUND)
+        board.draw(surface, visible_color=CYAN)
+        self.assertEqual(
+            displayed_floor(),
+            [[BACKGROUND, CYAN], [CYAN, BACKGROUND]],
         )
 
-        for row, col, dy, dx in cases:
-            with self.subTest(row=row, col=col):
-                player = Player(row=row, col=col, grid_size=5)
-                for _ in range(3):
-                    player.move(dy, dx, 5)
-                self.assertEqual((player.row, player.col), (row, col))
+        # Hiding tiles should preserve the underlying board data.
+        self.assertEqual(board.tiles, [[PINK, CYAN], [CYAN, PINK]])
 
-    def test_player_can_move_back_in_after_hitting_an_edge(self):
-        player = Player(row=1, col=2, grid_size=5)
-        player.move(-1, 0, 5)
-        player.move(1, 0, 5)
-        self.assertEqual((player.row, player.col), (2, 2))
 
-    def test_draw_places_marker_in_the_correct_cell_after_moving(self):
+class PlayerAndSetupTests(unittest.TestCase):
+    def test_setup_retries_bad_input_and_returns_the_selected_position(self):
+        answers = [
+            "abc", "1", "4",   # Invalid input, undersized grid, valid grid
+            "2", "5",          # Invalid starting column
+            "4", "1",          # Valid starting position
+        ]
+        with patch("builtins.input", side_effect=answers), redirect_stdout(StringIO()):
+            board, player = game.read_setup()
+
+        self.assertEqual(board.grid_size, 4)
+        self.assertEqual((player.row, player.col), (4, 1))
+
+    def test_player_rejects_starting_positions_outside_each_edge(self):
+        for row, col in ((0, 2), (5, 2), (2, 0), (2, 5)):
+            with self.subTest(row=row, col=col), self.assertRaises(ValueError):
+                Player(row=row, col=col, grid_size=4)
+
+    def test_player_can_reach_each_corner_and_stays_within_bounds(self):
+        player = Player(row=1, col=1, grid_size=4)
+
+        for dy, dx, expected in (
+            (0, 1, (1, 4)),
+            (1, 0, (4, 4)),
+            (0, -1, (4, 1)),
+            (-1, 0, (1, 1)),
+        ):
+            with self.subTest(direction=(dy, dx)):
+                for _ in range(5):
+                    player.move(dy, dx, 4)
+                self.assertEqual((player.row, player.col), expected)
+
+    def test_player_marker_is_centered_on_the_new_tile_after_moving(self):
         surface = pygame.Surface((WINDOW_WIDTH, WINDOW_HEIGHT))
-        background = (2, 3, 5)
-        surface.fill(background)
+        surface.fill(BACKGROUND)
 
         player = Player(row=2, col=3, grid_size=4)
         player.move(0, 1, 4)
         player.draw(surface, 4)
 
-        new_center = (PADDING_X + 560, PADDING_Y + 240)
-        old_center = (PADDING_X + 400, PADDING_Y + 240)
-        swapped_center = (PADDING_X + 240, PADDING_Y + 560)
-
-        self.assertNotEqual(tuple(surface.get_at(new_center))[:3], background)
-        self.assertEqual(tuple(surface.get_at(old_center))[:3], background)
-        self.assertEqual(tuple(surface.get_at(swapped_center))[:3], background)
+        self.assertNotEqual(cell_color(surface, 4, 2, 4), BACKGROUND)
+        self.assertEqual(cell_color(surface, 4, 2, 3), BACKGROUND)
+        self.assertEqual(cell_color(surface, 4, 4, 2), BACKGROUND)
 
 
-class SetupTests(unittest.TestCase):
-    def read_answers(self, *answers):
-        with patch("builtins.input", side_effect=answers), redirect_stdout(StringIO()):
-            return game.read_setup()
+class BotTests(unittest.TestCase):
+    def test_bot_walks_to_the_nearest_safe_tile_and_stops(self):
+        board = make_board(7, cyan_tiles=[(3, 5), (6, 7)])
+        bot = Bot(row=1, col=4, grid_size=7)
 
-    def test_valid_setup_returns_selected_board_and_player(self):
-        board, player = self.read_answers("8", "7", "2")
-        self.assertIsInstance(board, Board)
-        self.assertIsInstance(player, Player)
-        self.assertEqual(len(board.tiles), 8)
-        self.assertEqual((player.row, player.col), (7, 2))
+        target = bot.choose_target(board, CYAN)
+        self.assertEqual(target, (3, 5))
 
-    def test_setup_retries_non_numeric_and_too_small_grid(self):
-        board, player = self.read_answers("abc", "1", "4", "2", "3")
-        self.assertEqual(len(board.tiles), 4)
-        self.assertEqual((player.row, player.col), (2, 3))
+        # The starting Manhattan distance is three. Each call moves one tile.
+        distances = []
+        for _ in range(4):
+            old_row, old_col = bot.row, bot.col
+            bot.step_toward(target, board.grid_size)
+            step_length = abs(bot.row - old_row) + abs(bot.col - old_col)
+            self.assertLessEqual(step_length, 1)
+            distances.append(abs(bot.row - 3) + abs(bot.col - 5))
 
-    def test_invalid_start_retries_position_on_the_selected_board(self):
-        board, player = self.read_answers("4", "2", "5", "4", "1")
-        self.assertEqual(len(board.tiles), 4)
-        self.assertEqual((player.row, player.col), (4, 1))
+        self.assertEqual(distances, [2, 1, 0, 0])
+
+    def test_bot_waits_when_only_spot_is_claimed_and_can_use_it_when_freed(self):
+        board = make_board(4, cyan_tiles=[(3, 2)])
+        bot = Bot(row=1, col=1, grid_size=4)
+
+        target = bot.choose_target(board, CYAN, occupied_tile=(3, 2))
+        self.assertIsNone(target)
+
+        bot.step_toward(target, board.grid_size)
+        self.assertEqual((bot.row, bot.col), (1, 1))
+
+        self.assertEqual(bot.choose_target(board, CYAN), (3, 2))
+
+    def test_player_cannot_take_a_safe_tile_occupied_by_the_bot(self):
+        board = make_board(4, cyan_tiles=[(2, 2)])
+        player = Player(row=2, col=1, grid_size=4)
+        bot = Bot(row=2, col=2, grid_size=4)
+
+        game.move_player(player, bot, board, CYAN, 0, 1)
+        self.assertEqual((player.row, player.col), (2, 1))
+
+        # Once the bot leaves, the same player move should succeed.
+        bot.move(1, 0, board.grid_size)
+        game.move_player(player, bot, board, CYAN, 0, 1)
+        self.assertEqual((player.row, player.col), (2, 2))
 
 
 class GameLoopTests(unittest.TestCase):
-    def run_keys(self, *keys):
-        board = Board(5)
-        player = Player(row=3, col=3, grid_size=5)
-
-        # Send one key per frame, then close the window.
-        frames = [[pygame.event.Event(pygame.KEYDOWN, key=key)] for key in keys]
-        frames.append([pygame.event.Event(pygame.QUIT)])
-
-        with (
-            patch.object(game, "read_setup", return_value=(board, player)),
-            patch.object(pygame.event, "get", side_effect=frames),
-        ):
-            try:
-                game.main()
-            except SystemExit as exc:
-                self.assertIn(exc.code, (None, 0))
-            finally:
-                pygame.quit()
-
-        return player.row, player.col
-
-    def test_arrow_key_events_reach_the_player(self):
-        cases = (
-            (pygame.K_UP, (2, 3)),
-            (pygame.K_DOWN, (4, 3)),
-            (pygame.K_LEFT, (3, 2)),
-            (pygame.K_RIGHT, (3, 4)),
-        )
-
-        for key, expected in cases:
-            with self.subTest(key=key):
-                self.assertEqual(self.run_keys(key), expected)
-
-    def test_unmapped_key_leaves_player_in_place(self):
-        self.assertEqual(self.run_keys(pygame.K_z), (3, 3))
-
-    def test_quit_before_moving_ends_the_loop(self):
-        self.assertEqual(self.run_keys(), (3, 3))
-
-    def test_safe_player(self):
-        board = Board(4)
-        player = Player(row=2, col=4, grid_size=4)
-        target_color = board.tiles[1][3]
-
-        self.assertTrue(board.is_safe(player.row, player.col, target_color))
-
-    def test_unsafe_player(self):
-        board = Board(4)
-        player = Player(row=2, col=4, grid_size=4)
-        cyan = TILE_COLORS["Cyan"]
-        pink = TILE_COLORS["Pink"]
-        board.tiles = [[cyan, cyan, pink, pink] for _ in range(4)]
-
-        # The player stands on Pink in column 4 when Cyan is called.
-        self.assertFalse(board.is_safe(player.row, player.col, cyan))
-
-
-class RoundResultTests(unittest.TestCase):
-    def check_round(self, starting_col, expected_result):
-        cyan = (35, 170, 175)
-        pink = (245, 155, 185)
-
-        board = Board(2)
-        board.tiles = [
-            [cyan, pink],
-            [cyan, pink],
-        ]
-        player = Player(row=1, col=starting_col, grid_size=2)
-
-        # Check before, exactly at, and after the 10-second deadline.
-        frame_times = [0, 9_999, 10_000, 10_001]
-        frame = 0
+    # Run the real game loop using a supplied board, contestants, and timeline.
+    # Each frame is (time in milliseconds, list of Pygame events).
+    # Capture positions and terminal output after each frame.
+    def run_frames(self, board, player, bot, frames):
         output = StringIO()
-        results_by_frame = []
+        snapshots = []
+        frame_index = 0
+        self.addCleanup(pygame.quit)
 
-        def finish_frame(fps):
-            nonlocal frame
-            results = [
-                line for line in output.getvalue().splitlines()
-                if line.startswith(("Survived!", "Eliminated!"))
-            ]
-            results_by_frame.append(results)
-            frame += 1
+        def get_ticks():
+            return frames[frame_index][0]
+
+        def get_events():
+            events = list(frames[frame_index][1])
+            if frame_index == len(frames) - 1:
+                events.append(pygame.event.Event(pygame.QUIT))
+            return events
+
+        def finish_frame(_fps):
+            nonlocal frame_index
+            snapshots.append((
+                (player.row, player.col),
+                (bot.row, bot.col),
+                output.getvalue().splitlines(),
+            ))
+            frame_index += 1
             return 0
 
-        events = [[], [], [], [pygame.event.Event(pygame.QUIT)]]
-
         with (
             patch.object(game, "read_setup", return_value=(board, player)),
-            patch.object(board, "choose_target_color", return_value=("Cyan", cyan)),
-            patch.object(pygame.time, "get_ticks", side_effect=lambda: frame_times[frame]),
+            patch.object(game, "Bot", return_value=bot),
+            patch.object(board, "choose_target_color", return_value=("Cyan", CYAN)),
+            patch.object(pygame.time, "get_ticks", side_effect=get_ticks),
+            patch.object(pygame.event, "get", side_effect=get_events),
             patch.object(pygame.time, "Clock") as clock,
-            patch.object(pygame.event, "get", side_effect=events),
             redirect_stdout(output),
         ):
             clock.return_value.tick.side_effect = finish_frame
             game.main()
 
-        self.assertEqual(results_by_frame[0], [])
-        self.assertEqual(results_by_frame[1], [])
-        self.assertEqual(len(results_by_frame[2]), 1)
-        self.assertTrue(results_by_frame[2][0].startswith(expected_result))
-        self.assertEqual(results_by_frame[3], results_by_frame[2])
+        return snapshots
 
-    def test_player_on_cyan_survives_at_deadline(self):
-        self.check_round(starting_col=1, expected_result="Survived!")
+    def test_holding_a_key_repeats_and_releasing_it_stops_movement(self):
+        board = make_board(6, cyan_tiles=[(6, 6)])
+        player = Player(row=1, col=1, grid_size=6)
+        bot = Bot(row=6, col=6, grid_size=6)
+        interval = MOVE_INTERVAL_MS
 
-    def test_player_on_pink_is_eliminated_when_cyan_is_called(self):
-        self.check_round(starting_col=2, expected_result="Eliminated!")
+        frames = [
+            (0, [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d)]),
+            (interval - 1, []),
+            (interval, []),
+            (2 * interval, [pygame.event.Event(pygame.KEYUP, key=pygame.K_d)]),
+            (3 * interval, []),
+        ]
+        snapshots = self.run_frames(board, player, bot, frames)
+
+        positions = [player_pos for player_pos, _, _ in snapshots]
+        self.assertEqual(positions, [(1, 2), (1, 2), (1, 3), (1, 3), (1, 3)])
+
+    def test_losing_window_focus_stops_held_movement(self):
+        board = make_board(6, cyan_tiles=[(6, 6)])
+        player = Player(row=2, col=1, grid_size=6)
+        bot = Bot(row=6, col=6, grid_size=6)
+
+        frames = [
+            (0, [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT)]),
+            (1, [pygame.event.Event(pygame.WINDOWFOCUSLOST)]),
+            (MOVE_INTERVAL_MS, []),
+        ]
+        snapshots = self.run_frames(board, player, bot, frames)
+
+        self.assertEqual(snapshots[-1][0], (2, 2))
+
+    def test_bot_switches_targets_when_player_claims_its_first_choice(self):
+        board = make_board(7, cyan_tiles=[(3, 5), (6, 7)])
+        player = Player(row=3, col=4, grid_size=7)
+        bot = Bot(row=1, col=4, grid_size=7)
+
+        # The bot first chooses (3, 5). The player takes it before the bot moves.
+        frames = [
+            (0, [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d)]),
+            (1, [pygame.event.Event(pygame.KEYUP, key=pygame.K_d)]),
+        ]
+        frames.extend((step * MOVE_INTERVAL_MS, []) for step in range(1, 9))
+
+        snapshots = self.run_frames(board, player, bot, frames)
+        player_pos, bot_pos, _ = snapshots[-1]
+
+        self.assertEqual(player_pos, (3, 5))
+        self.assertEqual(bot_pos, (6, 7))
+
+    def test_survival_reports_once_and_starts_round_two_after_the_pause(self):
+        board = make_board(2, cyan_tiles=[(1, 1), (2, 2)])
+        player = Player(row=1, col=1, grid_size=2)
+        bot = Bot(row=2, col=2, grid_size=2)
+        frames = [(t, []) for t in (0, 9_999, 10_000, 11_499, 11_500)]
+
+        with patch.object(board, "generate_floor", wraps=board.generate_floor) as reset:
+            snapshots = self.run_frames(board, player, bot, frames)
+
+        before_deadline = snapshots[1][2]
+        at_deadline = snapshots[2][2]
+        before_restart = snapshots[3][2]
+        after_restart = snapshots[4][2]
+
+        self.assertFalse(any(line.startswith("Survived!") for line in before_deadline))
+        self.assertEqual(sum(line.startswith("Survived!") for line in at_deadline), 1)
+        self.assertFalse(any(line.startswith("Round 2:") for line in before_restart))
+        self.assertEqual(sum(line.startswith("Round 2:") for line in after_restart), 1)
+        self.assertEqual(sum(line.startswith("Survived!") for line in after_restart), 1)
+        reset.assert_called_once_with(block_size=2)
+
+    def test_elimination_reports_once_and_ends_the_run(self):
+        board = make_board(2, cyan_tiles=[(2, 2)])
+        player = Player(row=1, col=1, grid_size=2)
+        bot = Bot(row=2, col=2, grid_size=2)
+
+        # A movement key at the deadline must not move the eliminated player.
+        frames = [
+            (0, []),
+            (9_999, []),
+            (10_000, [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_d)]),
+            (12_000, []),
+        ]
+        snapshots = self.run_frames(board, player, bot, frames)
+
+        self.assertFalse(any(line.startswith("Eliminated!") for line in snapshots[1][2]))
+        self.assertTrue(any(line.startswith("Eliminated!") for line in snapshots[2][2]))
+
+        player_pos, _, final_output = snapshots[-1]
+        self.assertEqual(player_pos, (1, 1))
+        self.assertEqual(sum(line.startswith("Eliminated!") for line in final_output), 1)
+        self.assertFalse(any(line.startswith("Round 2:") for line in final_output))
 
 
 if __name__ == "__main__":

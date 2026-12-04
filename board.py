@@ -11,18 +11,19 @@ class Board:
         self.tiles: list[list[tuple[int, int, int]]] = []
         self.generate_floor(block_size=2)
 
-    def draw(self, screen: pygame.Surface) -> None:
+    def draw(self, screen: pygame.Surface,
+             visible_color: tuple[int, int, int] | None = None) -> None:
         tile_size = BOARD_SIZE // self.grid_size
 
         for row in range(self.grid_size):
             for col in range(self.grid_size):
+                color = self.tiles[row][col]
+                if visible_color is not None and color != visible_color:
+                    continue
+
                 x = PADDING_X + col * tile_size
                 y = PADDING_Y + row * tile_size
-                pygame.draw.rect(
-                    screen,
-                    self.tiles[row][col],
-                    (x, y, tile_size, tile_size),
-                )
+                pygame.draw.rect(screen, color, (x, y, tile_size, tile_size))
 
     def generate_floor(self, block_size: int) -> None:
         if block_size < 1:
